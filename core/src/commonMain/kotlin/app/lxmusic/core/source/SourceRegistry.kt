@@ -1,6 +1,9 @@
 package app.lxmusic.core.source
 
 import app.lxmusic.core.model.Quality
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -46,10 +49,25 @@ class SourceRegistry(
     private val _runtime = MutableStateFlow<Map<String, SourceRuntimeInfo>>(emptyMap())
     val runtime: StateFlow<Map<String, SourceRuntimeInfo>> = _runtime
 
+    /**
+     * 从存储恢复音源，并**真正执行脚本**。
+     *
+     * 之前只登记条目、不 load 脚本，导致重启后全部停在「未加载」。
+     * 现在并发加载已启用脚本，单个脚本失败不影响其它脚本。
+     */
     suspend fun restore() {
         val loaded = store.load()
         _entries.value = loaded
-        loaded.filter { it.enabled }.forEach { load(it) }
+        coroutineScope {
+            loaded.filter { it.enabled }.map { entry -> async { start(entry) } }.awaitAll()
+        }
+        publishRuntime()
+    }
+
+    /** 创建宿主并加载脚本（幂等：重复调用会替换旧宿主）。 */
+    private suspend fun start(entry: SourceEntry) {
+        val host = create(entry)
+        runCatching { host.load(entry.script) }
         publishRuntime()
     }
 
@@ -57,7 +75,10 @@ class SourceRegistry(
         val list = (_entries.value.filterNot { it.id == entry.id } + entry)
         _entries.value = list
         store.save(list)
-        return load(entry)
+        val host = create(entry)
+        runCatching { host.load(entry.script) }
+        publishRuntime()
+        return host
     }
 
     suspend fun setEnabled(id: String, enabled: Boolean) {
@@ -65,7 +86,7 @@ class SourceRegistry(
         _entries.value = list
         store.save(list)
         val entry = list.firstOrNull { it.id == id } ?: return
-        if (enabled) load(entry) else {
+        if (enabled) start(entry) else {
             hosts.remove(id)?.close()
             _runtime.update { it - id }
         }
@@ -91,7 +112,7 @@ class SourceRegistry(
         return hosts.values.filter { it.id in enabledIds }
     }
 
-    private fun load(entry: SourceEntry): SourceHost {
+    private fun create(entry: SourceEntry): SourceHost {
         hosts.remove(entry.id)?.close()
         val host = hostFactory(entry)
         hosts[entry.id] = host

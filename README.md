@@ -11,13 +11,13 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 ## 下载
 
-在 [Releases](https://github.com/2021728/lxmusic-downloader/releases/tag/v1.0.0) 页面获取：
+在 [Releases](https://github.com/2021728/lxmusic-downloader/releases) 页面获取最新版：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `LXMusicDownloader-1.0.0.msi` | 安装包，含内置 JRE，无需装 Java |
-| Windows | `lxmusic-windows-portable-1.0.0.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
-| Android | `lxmusic-android-1.0.0.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+| Windows | `LXMusicDownloader-1.0.1.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.1.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.1.apk` | 已签名 release 包，minSdk 29（Android 10+） |
 
 首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
 
@@ -45,7 +45,7 @@ Kotlin Multiplatform + Compose Multiplatform。
 环境：JDK 21、Android SDK（compileSdk 37.1，minSdk 29）、Gradle 9.6。
 
 ```bash
-# 单元测试（46 个用例，含真实 QuickJS 沙箱、封面帧注入、任务表持久化）
+# 单元测试（49 个用例，含真实 QuickJS 沙箱、社区脚本加载、封面帧注入、任务表持久化）
 gradle :core:jvmTest
 
 # Windows 直接跑
@@ -86,6 +86,19 @@ gradle :app-android:assembleRelease
 2. **Android 落盘**：先写缓存 → 写标签 → 核验 → 拷入 `MediaStore.Downloads` 并解除 `IS_PENDING`（非 FD 直写）。
 3. **未实现**：WorkManager 后台任务与通知聚合、桌面托盘通知、二维码登录、关于页合规文案、ffprobe 双基线、CI 四类样本。
 4. **构建期绕过**：`com.android.kotlin.multiplatform.library` 无法表达 compileSdk 次版本，`:app` 跳过 AAR 元数据校验（最终 APK 由 `:app-android` 以 37.1 编译）；MSI 构建跳过 WiX ICE 校验。
+
+## 更新记录
+
+### v1.0.1
+
+- **修复**：沙箱缺少 `console` / `setTimeout` / `clearTimeout` / `Buffer`，导致社区脚本一启动就 `ReferenceError: 'console' is not defined`
+- **修复**：`SourceRegistry.restore()` 只登记条目、不执行脚本，重启后所有音源停在「未加载」；现在启动即并发加载
+- **改进**：脚本执行异常带上文件名 `source.js`；未收到 inited 时提示「可能不是洛雪格式音源脚本」
+- **验证**：4 个真实社区脚本（默认聚合 / 星澜 v4.0.1 / 星澜 v3.1.2 / GD 音乐台）全部就绪，Android 真机截图确认「状态：就绪」
+
+### v1.0.0
+
+- 首个可分发版本
 
 ## 免责声明
 

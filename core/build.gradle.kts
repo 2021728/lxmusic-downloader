@@ -47,6 +47,13 @@ kotlin {
     }
 }
 
+// 把外部的 -D 参数透传给测试 JVM（真实脚本目录 / 联网用例开关）
+tasks.withType<Test>().configureEach {
+    listOf("lx.liveTest", "lx.scripts", "lx.scripts.dir").forEach { key ->
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
+}
+
 sqldelight {
     databases {
         create("LxDatabase") {

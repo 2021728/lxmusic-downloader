@@ -177,8 +177,7 @@ class AndroidAppController(private val context: Context) : AppActions {
                 enabled = true,
                 addedAt = System.currentTimeMillis(),
             )
-            val host = registry.import(entry)
-            host.load(text)
+            registry.import(entry) // 内部已完成脚本加载
             publishSources()
             message("已导入音源：$name")
         }

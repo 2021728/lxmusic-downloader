@@ -175,6 +175,117 @@ internal object LxBootstrap {
     }
   };
 
+  // ---- console（社区脚本普遍依赖，缺失会直接 ReferenceError） ----
+  function joinArgs(args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      var a = args[i];
+      if (typeof a === 'string') {
+        parts.push(a);
+      } else {
+        try { parts.push(JSON.stringify(a)); } catch (e) { parts.push(String(a)); }
+      }
+    }
+    return parts.join(' ');
+  }
+
+  var lxConsole = {
+    log: function () { __lxHost.log('log', joinArgs(arguments)); },
+    info: function () { __lxHost.log('info', joinArgs(arguments)); },
+    warn: function () { __lxHost.log('warn', joinArgs(arguments)); },
+    error: function () { __lxHost.log('error', joinArgs(arguments)); },
+    debug: function () { __lxHost.log('debug', joinArgs(arguments)); },
+    trace: function () { __lxHost.log('trace', joinArgs(arguments)); }
+  };
+  globalThis.console = lxConsole;
+
+  // ---- Buffer（Node 风格，脚本用它做 base64/字符串互转） ----
+  function makeBuffer(u8) {
+    u8.toString = function (encoding) {
+      var e = String(encoding || 'utf8').toLowerCase().replace('-', '');
+      if (e === 'base64') return bytesToBase64(u8);
+      if (e === 'hex') {
+        var hex = '';
+        for (var i = 0; i < u8.length; i++) {
+          var h = u8[i].toString(16);
+          hex += h.length === 1 ? '0' + h : h;
+        }
+        return hex;
+      }
+      return utf8Decode(u8);
+    };
+    return u8;
+  }
+
+  var LxBuffer = {
+    from: function (data, encoding) {
+      if (typeof data === 'string') {
+        var e = String(encoding || 'utf8').toLowerCase();
+        if (e === 'base64') return makeBuffer(base64ToBytes(data));
+        if (e === 'hex') {
+          var out = new Uint8Array(Math.floor(data.length / 2));
+          for (var i = 0; i < out.length; i++) out[i] = parseInt(data.substr(i * 2, 2), 16);
+          return makeBuffer(out);
+        }
+        return makeBuffer(utf8Encode(data));
+      }
+      return makeBuffer(toBytes(data));
+    },
+    isBuffer: function (obj) {
+      return obj instanceof Uint8Array;
+    },
+    alloc: function (size) {
+      return makeBuffer(new Uint8Array(parseInt(size, 10) || 0));
+    },
+    concat: function (list) {
+      var total = 0;
+      for (var i = 0; i < list.length; i++) total += list[i].length;
+      var out = new Uint8Array(total);
+      var offset = 0;
+      for (var j = 0; j < list.length; j++) {
+        out.set(list[j], offset);
+        offset += list[j].length;
+      }
+      return makeBuffer(out);
+    },
+    byteLength: function (str) {
+      return utf8Encode(String(str)).length;
+    }
+  };
+  globalThis.Buffer = LxBuffer;
+
+  // ---- 定时器（QuickJS 无内建 timers，由宿主按需排程） ----
+  var timers = {};
+
+  function addTimer(kind, fn, ms, extraArgs) {
+    var id = 'tm' + (++seq);
+    timers[id] = { kind: kind, fn: fn, args: extraArgs || [] };
+    __lxHost.setTimer(kind, parseInt(ms, 10) || 0, id);
+    return id;
+  }
+
+  globalThis.setTimeout = function (fn, ms) {
+    return addTimer('timeout', fn, ms, Array.prototype.slice.call(arguments, 2));
+  };
+  globalThis.setInterval = function (fn, ms) {
+    return addTimer('interval', fn, ms, Array.prototype.slice.call(arguments, 2));
+  };
+  globalThis.clearTimeout = function (id) {
+    if (id) { delete timers[id]; __lxHost.clearTimer(String(id)); }
+  };
+  globalThis.clearInterval = globalThis.clearTimeout;
+
+  globalThis.__lxFireTimer = function (id) {
+    var t = timers[id];
+    if (!t) return;
+    if (t.kind === 'timeout') delete timers[id];
+    try {
+      if (typeof t.fn === 'function') t.fn.apply(null, t.args);
+    } catch (e) {
+      __lxHost.log('timer error: ' + e);
+    }
+  };
+
   var lx = {
     EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
     env: '__LX_ENV__',

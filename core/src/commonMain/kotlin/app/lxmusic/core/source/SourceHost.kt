@@ -18,10 +18,13 @@ import io.ktor.http.ContentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -87,14 +90,14 @@ class SourceHost(
         }
 
         try {
-            instance.evaluate<Any?>(scriptUtf8)
+            instance.evaluate<Any?>(scriptUtf8, "source.js")
         } catch (t: Throwable) {
             // 脚本自身语法/运行期错误只影响本音源（B3）
             return fail("脚本执行异常: ${t.describe()}")
         }
 
         val decl = withTimeoutOrNull(initTimeoutMillis) { initGate.await() }
-            ?: return fail("${initTimeoutMillis}ms 内未收到 inited 事件")
+            ?: return fail("${initTimeoutMillis}ms 内未收到 inited 事件（可能不是洛雪格式音源脚本）")
 
         declaration = decl
         val hasMusicUrl = decl.sources.values.any { src ->
@@ -190,7 +193,17 @@ class SourceHost(
                 ""
             }
             function("log") { args: Array<Any?> ->
-                logger("[$id] ${args.firstOrNull()}")
+                val level = args.getOrNull(0) as? String ?: "log"
+                val text = args.getOrNull(1) as? String ?: args.getOrNull(0)?.toString().orEmpty()
+                logger("[$id][$level] $text")
+                ""
+            }
+            function("setTimer") { args: Array<Any?> ->
+                handleSetTimer(args)
+                ""
+            }
+            function("clearTimer") { args: Array<Any?> ->
+                handleClearTimer(args)
                 ""
             }
             function("request") { args: Array<Any?> ->
@@ -223,8 +236,39 @@ class SourceHost(
         }
     }
 
-    private fun handleRequest(args: Array<Any?>) {
-        val url = args.getOrNull(0) as? String ?: return
+    private val timerJobs = mutableMapOf<String, Job>()
+
+    /** 脚本侧 setTimeout/setInterval：由宿主排程，回调时再进 JS 执行。 */
+    private fun handleSetTimer(args: Array<Any?>) {
+        val kind = args.getOrNull(0) as? String ?: return
+        val delayMs = (args.getOrNull(1) as? Number)?.toLong() ?: 0L
+        val timerId = args.getOrNull(2) as? String ?: return
+        timerJobs.remove(timerId)?.cancel()
+        timerJobs[timerId] = scope.launch {
+            if (kind == "interval") {
+                while (isActive) {
+                    delay(delayMs.coerceAtLeast(1L))
+                    fireTimer(timerId)
+                }
+            } else {
+                delay(delayMs.coerceAtLeast(0L))
+                fireTimer(timerId)
+                timerJobs.remove(timerId)
+            }
+        }
+    }
+
+    private fun handleClearTimer(args: Array<Any?>) {
+        val timerId = args.getOrNull(0) as? String ?: return
+        timerJobs.remove(timerId)?.cancel()
+    }
+
+    private suspend fun fireTimer(timerId: String) {
+        val instance = qjs ?: return
+        runCatching { instance.evaluate<Any?>("__lxFireTimer(${jsStringLiteral(timerId)})") }
+    }
+
+    private fun handleRequest(args: Array<Any?>) {        val url = args.getOrNull(0) as? String ?: return
         val optionsText = args.getOrNull(1) as? String ?: "{}"
         val callbackId = args.getOrNull(2) as? String ?: return
         if (qjs == null) return
@@ -328,6 +372,8 @@ class SourceHost(
     }
 
     override fun close() {
+        timerJobs.values.forEach { it.cancel() }
+        timerJobs.clear()
         pendingResponse?.cancel()
         runCatching { qjs?.close() }
         qjs = null
