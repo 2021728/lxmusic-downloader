@@ -33,3 +33,6 @@ Thumbs.db
 *.db-wal
 cover.tmp
 *.cover.tmp
+
+# 发布产物暂存（不入库）
+release/

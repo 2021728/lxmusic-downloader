@@ -11,7 +11,7 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 ## 下载
 
-在 Releases 页面获取：
+在 [Releases](https://github.com/2021728/lxmusic-downloader/releases/tag/v1.0.0) 页面获取：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
