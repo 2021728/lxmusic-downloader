@@ -301,6 +301,7 @@ private fun NeteasePage(state: AppUiState, actions: AppActions, expanded: Boolea
                 value = cookie,
                 onValueChange = { cookie = it },
                 label = { Text("粘贴 Cookie（MUSIC_U=...; __csrf=...）") },
+                supportingText = { Text("浏览器登录 music.163.com → F12 → Application → Cookies 复制", style = MaterialTheme.typography.labelSmall) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )

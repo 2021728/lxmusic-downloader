@@ -49,7 +49,11 @@ private fun app() = application {
         AppUi(state = state, actions = controller, widthClass = widthClass)
 
         // 自检钩子：-Dlxmusic.screenshot=<path> 时把窗口置顶截屏（用于无人值守 UI 验收）
+        // -Dlxmusic.debugQr=1 时自动拉起扫码登录框（同样只用于验收）
         androidx.compose.runtime.LaunchedEffect(Unit) {
+            if (System.getProperty("lxmusic.debugQr") != null) {
+                controller.openQrLogin()
+            }
             val path = System.getProperty("lxmusic.screenshot") ?: return@LaunchedEffect
             window.isAlwaysOnTop = true
             window.toFront()

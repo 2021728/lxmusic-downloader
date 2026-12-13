@@ -20,7 +20,7 @@ class NeteaseException(message: String, val code: Int? = null) : Exception(messa
 data class NeteaseAccount(val userId: Long, val nickname: String, val avatarUrl: String?)
 
 /** 二维码登录会话：`content` 交给 [encodeQr] 渲染成二维码。 */
-data class QrLogin(val key: String, val content: String)
+data class QrLogin(val key: String, val content: String, val cookie: String? = null)
 
 sealed interface QrPollResult {
     data object Waiting : QrPollResult
@@ -70,9 +70,19 @@ class NeteaseApi(
     private val client: HttpClient,
     private val weapi: Weapi,
     private val baseUrl: String = "https://music.163.com",
+    initialCookie: String? = null,
 ) {
-    private var cookie: String? = null
-    private var csrf: String = ""
+    private var cookie: String? = initialCookie?.takeIf { it.isNotBlank() }
+    private var csrf: String = initialCookie.orEmpty().substringAfter("__csrf=", "").substringBefore(';').trim()
+
+    /** 当前登录态 Cookie（调用方负责持久化，下次启动可通过 initialCookie 传入）。 */
+    val sessionCookie: String? get() = cookie
+
+    /**
+     * 扫码会话 Cookie（NMTID / __csrf 等）。
+     * 建码与轮询必须是同一个会话，否则服务端在手机确认后返回 8821。
+     */
+    private var qrSessionCookie: String? = null
 
     val isLoggedIn: Boolean get() = cookie != null
 
@@ -177,12 +187,14 @@ class NeteaseApi(
             },
         )
         val key = raw.json.str("unikey") ?: throw NeteaseException("未获取到二维码 key")
-        return QrLogin(key = key, content = "$baseUrl/login?codekey=$key")
+        // 建码时下发的 NMTID / __csrf 必须沿用到轮询，否则手机确认后会被判 8821
+        qrSessionCookie = mergeAllCookies(raw.setCookies)
+        return QrLogin(key = key, content = "$baseUrl/login?codekey=$key", cookie = qrSessionCookie)
     }
 
     /**
      * 轮询扫码状态：800 过期 / 801 待扫码 / 802 已扫码待确认 / 803 授权成功。
-     * 803 时从响应头收集 MUSIC_U 与 __csrf 并落为本会话 Cookie。
+     * 全程复用建码时的会话 Cookie；803 时把 MUSIC_U 合并进登录 Cookie。
      */
     suspend fun qrPoll(key: String): QrPollResult {
         val raw = postRaw(
@@ -193,18 +205,28 @@ class NeteaseApi(
                 put("csrf_token", csrf)
             },
             failOnErrorCode = false,
+            extraCookie = qrSessionCookie,
         )
+        // 服务端可能在任意一步补充 Cookie，持续合并
+        mergeAllCookies(raw.setCookies)?.let { qrSessionCookie = it }
         return when (val code = raw.json.longValue("code")?.toInt() ?: -1) {
             800 -> QrPollResult.Expired
             801 -> QrPollResult.Waiting
             802 -> QrPollResult.Scanned
             803 -> {
-                val merged = mergeLoginCookie(raw.setCookies)
-                if (merged == null) {
+                // MUSIC_U 可能出现在响应体的 cookie 字段里（Mei 的做法是两处都读）
+                val fromBody = raw.json.str("cookie")
+                var jar = mergeAllCookies(raw.setCookies, base = qrSessionCookie)
+                if (!fromBody.isNullOrBlank()) {
+                    jar = mergeAllCookies(emptyList(), base = listOfNotNull(jar, fromBody).joinToString("; "))
+                }
+                if (jar == null || !jar.contains("MUSIC_U=")) {
                     QrPollResult.Failed(code, "登录成功但响应里没有 MUSIC_U")
                 } else {
-                    cookie = merged
-                    csrf = merged.substringAfter("__csrf=", "").substringBefore(';').trim()
+                    val musicU = jar.substringAfter("MUSIC_U=").substringBefore(';').trim()
+                    val csrfValue = jar.substringAfter("__csrf=", "").substringBefore(';').trim()
+                    cookie = if (csrfValue.isEmpty()) "MUSIC_U=$musicU" else "MUSIC_U=$musicU; __csrf=$csrfValue"
+                    csrf = csrfValue
                     QrPollResult.Authorized
                 }
             }
@@ -213,15 +235,27 @@ class NeteaseApi(
         }
     }
 
-    private fun mergeLoginCookie(setCookies: List<String>): String? {
-        val pairs = setCookies.mapNotNull { raw ->
+    /** 固定前缀 `os=pc; appver` 是网易云判定 PC Web 会话的一部分（参考 Mei 的实现）。 */
+    private fun cookieHeader(jar: String?): String = buildString {
+        append("os=pc; appver=3.1.17")
+        if (!jar.isNullOrBlank()) append("; ").append(jar)
+    }
+
+    /** 合并 Set-Cookie 到已有 Cookie 串（同名覆盖），返回新的 Cookie 串。 */
+    private fun mergeAllCookies(setCookies: List<String>, base: String? = null): String? {
+        if (setCookies.isEmpty() && base == null) return null
+        val map = linkedMapOf<String, String>()
+        base?.split(';')?.forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) map[part.substring(0, idx).trim()] = part.substring(idx + 1).trim()
+        }
+        setCookies.forEach { raw ->
             val head = raw.substringBefore(';').trim()
             val idx = head.indexOf('=')
-            if (idx <= 0) null else head.substring(0, idx).trim() to head.substring(idx + 1).trim()
-        }.toMap()
-        val musicU = pairs["MUSIC_U"] ?: return null
-        val csrf = pairs["__csrf"].orEmpty()
-        return if (csrf.isEmpty()) "MUSIC_U=$musicU" else "MUSIC_U=$musicU; __csrf=$csrf"
+            if (idx > 0) map[head.substring(0, idx).trim()] = head.substring(idx + 1).trim()
+        }
+        if (map.isEmpty()) return null
+        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun parseTrack(obj: JsonObject?): NeteaseTrack? {
@@ -251,6 +285,7 @@ class NeteaseApi(
         path: String,
         payload: JsonObject,
         failOnErrorCode: Boolean = true,
+        extraCookie: String? = null,
     ): RawResponse {
         val enc = weapi.encrypt(payload)
         val response = client.submitForm(
@@ -264,9 +299,10 @@ class NeteaseApi(
             header("Origin", "https://music.163.com")
             header(
                 "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
             )
-            cookie?.let { header("Cookie", it) }
+            // 网易云把「是不是 PC Web 会话」也计入风控：必须固定带 os=pc / appver
+            header("Cookie", cookieHeader(extraCookie ?: cookie))
         }
         val text = response.bodyAsText()
         val setCookies = response.headers.getAll("Set-Cookie").orEmpty()

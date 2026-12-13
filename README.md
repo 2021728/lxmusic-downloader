@@ -17,9 +17,9 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `LXMusicDownloader-1.0.3.msi` | 安装包，含内置 JRE，无需装 Java |
-| Windows | `lxmusic-windows-portable-1.0.3.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
-| Android | `lxmusic-android-1.0.3.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+| Windows | `LXMusicDownloader-1.0.4.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.4.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.4.apk` | 已签名 release 包，minSdk 29（Android 10+） |
 
 首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
 
@@ -99,6 +99,12 @@ gradle :app-android:assembleRelease
 4. **改用 MSI**：安装版不经过 zip 的锁定标记，通常最省事。
 
 ## 更新记录
+
+### v1.0.4
+
+- **修复**：扫码登录在手机确认后被判 8821。对齐 [Mei](https://github.com/ljyh223/Mei) 的 `QrLoginClient`：Cookie 头固定带 `os=pc; appver=3.1.17`、UA 改 macOS Chrome 125、803 同时读响应体 `cookie`、轮询 1.2s。实测 `Waiting → Scanned → Authorized`
+- **新增**：登录态持久化（保存 `MUSIC_U; __csrf`，启动自动恢复并拉歌单）
+- **改进**：真被风控时弹窗直接给出「改用 Cookie 导入」的具体步骤
 
 ### v1.0.3
 

@@ -64,6 +64,8 @@ data class SettingsUi(
     val namingTemplate: String = "{artist}/{album}/{title} [{quality}]",
     val compatibilityMode: Boolean = false,
     val coverSize: Int = 600,
+    /** 网易云登录 Cookie（MUSIC_U + __csrf），本地保存以便下次启动恢复登录态。 */
+    val neteaseCookie: String? = null,
 )
 
 data class QrDialogUi(

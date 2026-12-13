@@ -95,7 +95,7 @@ class AppController : AppActions {
     private val validator = AudioUrlValidator(client)
     private val refresher = UrlRefresher()
     private val taskStore = createDesktopTaskStore(File(dataDir, "tasks.db"))
-    private val netease = NeteaseApi(client, Weapi(crypto))
+    private val netease = NeteaseApi(client, Weapi(crypto), initialCookie = storedSettings.neteaseCookie)
 
     private val jobs = mutableMapOf<String, kotlinx.coroutines.Job>()
     private var songSemaphore = Semaphore(storedSettings.songConcurrency)
@@ -138,6 +138,19 @@ class AppController : AppActions {
             publishSources()
         }
         scope.launch { restoreQueue() }
+        scope.launch { restoreLogin() }
+    }
+
+    /** 启动时用已保存的 Cookie 恢复登录态（失效则静默降级为未登录）。 */
+    private suspend fun restoreLogin() {
+        if (_state.value.settings.neteaseCookie.isNullOrBlank()) return
+        runCatching { netease.account() }
+            .onSuccess { account ->
+                if (account != null) {
+                    _state.update { it.copy(neteaseLoggedIn = true, neteaseAccount = account.nickname) }
+                    refreshPlaylists()
+                }
+            }
     }
 
     /** 重启后把未完成的任务放回队列（C3：从 segmentStateJson + 原文件续传）。 */
@@ -288,8 +301,13 @@ class AppController : AppActions {
                 netease.setCookie(cookie)
                 val account = netease.account()
                 _state.update {
-                    it.copy(neteaseLoggedIn = true, neteaseAccount = account?.nickname ?: "已登录")
+                    it.copy(
+                        neteaseLoggedIn = true,
+                        neteaseAccount = account?.nickname ?: "已登录",
+                        settings = it.settings.copy(neteaseCookie = netease.sessionCookie),
+                    )
                 }
+                settingsStore.save(_state.value.settings)
                 refreshPlaylists()
             } catch (e: NeteaseException) {
                 _state.update { it.copy(neteaseLoggedIn = false, neteaseAccount = null) }
@@ -309,17 +327,25 @@ class AppController : AppActions {
                 _state.update {
                     it.copy(qr = QrDialogUi(encodeQr(session.content, 45), "请用网易云 App 扫码"))
                 }
+                var failures = 0
                 while (isActive) {
-                    delay(2_000)
-                    when (val result = netease.qrPoll(session.key)) {
+                    delay(1_200)
+                    val result = netease.qrPoll(session.key)
+                    println("[qr] poll -> " + result)
+                    when (result) {
                         QrPollResult.Waiting -> setQrStatus("等待扫码…")
                         QrPollResult.Scanned -> setQrStatus("已扫码，请在手机上确认")
                         QrPollResult.Authorized -> {
                             closeQrLogin()
                             val account = runCatching { netease.account() }.getOrNull()
                             _state.update {
-                                it.copy(neteaseLoggedIn = true, neteaseAccount = account?.nickname ?: "已登录")
+                                it.copy(
+                                    neteaseLoggedIn = true,
+                                    neteaseAccount = account?.nickname ?: "已登录",
+                                    settings = it.settings.copy(neteaseCookie = netease.sessionCookie),
+                                )
                             }
+                            settingsStore.save(_state.value.settings)
                             refreshPlaylists()
                             message("扫码登录成功")
                             break
@@ -331,8 +357,24 @@ class AppController : AppActions {
                         }
 
                         is QrPollResult.Failed -> {
-                            setQrStatus("登录失败：${result.message ?: result.code}")
-                            break
+                            if (result.code == 8821) {
+                                // 网易云对网页扫码有风控，确认阶段会被直接拒绝
+                                setQrStatus(
+                                    "网易云拦截了网页扫码（8821）。请改用「Cookie 导入」：浏览器登录 music.163.com → F12 → Application → Cookies → 复制 MUSIC_U 与 __csrf",
+                                    expired = true,
+                                )
+                                break
+                            }
+                            // 8821 之类多为限频/风控，退避重试而不是直接判死
+                            failures++
+                            if (failures >= 3) {
+                                setQrStatus(
+                                    "登录失败：${result.message ?: result.code}（已重试 $failures 次，可点重新获取）",
+                                )
+                                break
+                            }
+                            setQrStatus("状态异常，${result.message ?: result.code}，重试中…")
+                            delay(2_000L * failures)
                         }
                     }
                 }
