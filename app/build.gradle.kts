@@ -47,13 +47,42 @@ tasks.matching { it.name.startsWith("check") && it.name.endsWith("AarMetadata") 
 }
 
 // Compose 插件的 Windows 打包需联网下载 WiX（本机 TLS 被代理拦截），
-// 这里改为收集运行时 classpath，由脚本调用 jpackage 生成 app-image / MSI。
-tasks.register<Copy>("collectDistLib") {
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+// 改为收集运行时 classpath，由脚本调用 jpackage 生成 app-image / MSI。
+//
+// ⚠️ 必须按 group 区分重名 jar：
+// org.jetbrains.compose.runtime:runtime-desktop 是 4.9KB 的空壳，
+// androidx.compose.runtime:runtime-desktop 才是真实现（811 个 class，含 Composer）。
+// 直接 Copy 到同一目录会让空壳覆盖真包，打包版启动即
+// NoClassDefFoundError: androidx/compose/runtime/Composer。
+tasks.register("collectDistLib") {
     dependsOn("desktopJar")
-    from(tasks.named("desktopJar"))
-    from(configurations.getByName("desktopRuntimeClasspath"))
-    into(layout.buildDirectory.dir("dist/lib"))
+
+    val jarFile = tasks.named<Jar>("desktopJar").flatMap { it.archiveFile }
+    val runtimeClasspath = configurations.getByName("desktopRuntimeClasspath")
+    val outDir = layout.buildDirectory.dir("dist/lib")
+
+    doLast {
+        val dir = outDir.get().asFile
+        dir.deleteRecursively()
+        dir.mkdirs()
+        jarFile.get().asFile.copyTo(File(dir, "app-desktop.jar"), overwrite = true)
+
+        val seen = mutableSetOf<String>()
+        runtimeClasspath.resolvedConfiguration.resolvedArtifacts
+            .sortedBy { it.file.name }
+            .forEach { artifact ->
+                val file = artifact.file
+                if (!file.name.endsWith(".jar")) return@forEach
+                val id = artifact.moduleVersion.id
+                var target = File(dir, file.name)
+                if (!seen.add(target.name)) {
+                    target = File(dir, id.group.replace('.', '_') + "_" + file.name)
+                    seen.add(target.name)
+                }
+                file.copyTo(target, overwrite = true)
+            }
+        logger.lifecycle("collectDistLib -> " + dir.absolutePath + " (" + (dir.listFiles()?.size ?: 0) + " files)")
+    }
 }
 
 compose.desktop {

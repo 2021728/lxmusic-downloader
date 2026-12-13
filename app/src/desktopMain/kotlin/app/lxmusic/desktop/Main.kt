@@ -13,8 +13,24 @@ import androidx.compose.ui.window.rememberWindowState
 import app.lxmusic.ui.AppUi
 import app.lxmusic.ui.AppWidthClass
 
+fun main(args: Array<String>) {
+    // 自检模式：不弹窗，验证 JRE/classpath/QuickJS 原生库是否可用（打包排障用）
+    if (args.contains("--selftest")) {
+        println("selftest: java=${System.getProperty("java.version")} os=${System.getProperty("os.name")}")
+        println(
+            "selftest: quickjs=" + runCatching { Class.forName("com.dokar.quickjs.QuickJs").name }
+                .getOrElse { "缺失: $it" },
+        )
+        println("selftest: sqlite=" + runCatching { Class.forName("org.sqlite.JDBC").name }
+            .getOrElse { "缺失: $it" })
+        println("selftest: ok")
+        return
+    }
+    app()
+}
+
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
-fun main() = application {
+private fun app() = application {
     val controller = remember { AppController() }
     val windowState = rememberWindowState(width = 1200.dp, height = 820.dp)
 

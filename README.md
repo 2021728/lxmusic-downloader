@@ -15,9 +15,9 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `LXMusicDownloader-1.0.1.msi` | 安装包，含内置 JRE，无需装 Java |
-| Windows | `lxmusic-windows-portable-1.0.1.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
-| Android | `lxmusic-android-1.0.1.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+| Windows | `LXMusicDownloader-1.0.2.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.2.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.2.apk` | 已签名 release 包，minSdk 29（Android 10+） |
 
 首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
 
@@ -87,7 +87,22 @@ gradle :app-android:assembleRelease
 3. **未实现**：WorkManager 后台任务与通知聚合、桌面托盘通知、二维码登录、关于页合规文案、ffprobe 双基线、CI 四类样本。
 4. **构建期绕过**：`com.android.kotlin.multiplatform.library` 无法表达 compileSdk 次版本，`:app` 跳过 AAR 元数据校验（最终 APK 由 `:app-android` 以 37.1 编译）；MSI 构建跳过 WiX ICE 校验。
 
+## Windows 排障
+
+便携版解压后如果弹出 **Failed to launch JVM**：
+
+1. **先解除锁定**：右键 zip → 属性 → 勾选「解除锁定」→ 重新解压；或解压后在该目录执行 `Get-ChildItem -Recurse | Unblock-File`。
+2. **用备用启动**：双击 `启动（启动器失败时用）.bat`，它绕开 jpackage 启动器，直接调用内置 JRE，并保留控制台报错。
+3. **看诊断**：双击 `诊断.bat`，生成 `诊断日志.txt`（内置 Java 版本、`--selftest` 结果、系统信息）。
+4. **改用 MSI**：安装版不经过 zip 的锁定标记，通常最省事。
+
 ## 更新记录
+
+### v1.0.2
+
+- **修复（严重）**：Windows 打包版启动弹 `Failed to launch JVM`。根因：`org.jetbrains.compose.runtime:runtime-desktop`（4.9KB 空壳）与 `androidx.compose.runtime:runtime-desktop`（811 个 class 的真实现）**同名**，收集运行时 jar 时被静默覆盖，启动即 `NoClassDefFoundError: androidx/compose/runtime/Composer`。现按 group 重命名，类路径 83 个 jar
+- **改进**：便携版内置 `java.exe`，新增 `启动（启动器失败时用）.bat` 与 `诊断.bat`；桌面入口支持 `--selftest`
+- **验证**：解压发布 zip → 双击 exe → 主窗口「洛雪音源音乐下载器」正常打开；`--selftest` 输出 java / quickjs / sqlite 均可用
 
 ### v1.0.1
 
