@@ -1,0 +1,92 @@
+# LX Music Downloader · 洛雪音源音乐下载器
+
+Android(minSdk 29) + Windows 的 Material 3 音乐下载器：**宿主加载用户导入的洛雪自定义音源脚本获取音频 URL**，用网易云 API 获取元数据/歌词/封面/歌单，提供带音质回退链的分段下载、正确的 MP3/FLAC 标签写入与**独立核验**。
+
+Kotlin Multiplatform + Compose Multiplatform。
+
+![Windows](docs/windows.png)
+![Android](docs/android.png)
+
+> ⚠️ 本应用**不内置任何音源脚本、不提供任何音频内容**。它只是下载管理器：在线内容全部由你自己导入的音源脚本提供。请遵守你所在地区的法律与各平台服务条款，仅用于个人合法用途。
+
+## 下载
+
+在 Releases 页面获取：
+
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| Windows | `LXMusicDownloader-1.0.0.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.0.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.0.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+
+首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
+
+## 目录结构
+
+```
+:core        纯 Kotlin 后端（无 Compose / 无 Android Context）
+:app         Compose Multiplatform UI（commonMain）+ Windows 入口（desktopMain）
+:app-android Android 入口（Activity + MediaStore 装配）
+```
+
+`:core` 分层：
+
+| 包 | 内容 |
+|---|---|
+| `source` | QuickJS 沙箱 `SourceHost`、洛雪协议 runtime、`SourceRegistry`、`SourceResolver`（回退链模式 A/B） |
+| `download` | `DownloadEngine`（探测 / 分段 / 动态重分段 / 单飞刷新 / 状态机）、`SegmentationCoordinator`、`UrlRefresher` |
+| `db` | SQLDelight 任务表 `SqlDelightTaskStore`（桌面 SQLite 文件 / Android 系统 SQLite） |
+| `metadata` | `JaudiotaggerTagWriter`、`CoverFrameWriter`（自研 APIC / PICTURE 注入）、`IndependentTagReader`（手写 ID3v2.3/2.4 + VorbisComment 解析）、`MetadataVerifier`、命名模板 |
+| `netease` | WEAPI 加密、账号/歌单/歌词/封面，**不含音频取址** |
+| `net` | `AudioUrlValidator`（HEAD / `Range: bytes=0-0` + Content-Type 校验） |
+
+## 构建
+
+环境：JDK 21、Android SDK（compileSdk 37.1，minSdk 29）、Gradle 9.6。
+
+```bash
+# 单元测试（46 个用例，含真实 QuickJS 沙箱、封面帧注入、任务表持久化）
+gradle :core:jvmTest
+
+# Windows 直接跑
+gradle :app:run
+
+# Windows 分发（app-image + MSI，需要 WiX 3.14 在 PATH）
+gradle :app:collectDistLib
+jpackage --type app-image --name LXMusicDownloader --app-version 1.0.0 \
+  --vendor LXMusic --input app/build/dist/lib --main-jar app-desktop.jar \
+  --main-class app.lxmusic.desktop.MainKt --dest dist
+jpackage --type msi --app-image dist/LXMusicDownloader --name LXMusicDownloader \
+  --app-version 1.0.0 --vendor LXMusic --dest dist --win-menu --win-shortcut
+
+# Android（签名信息走环境变量，密钥不入库）
+export LX_RELEASE_KEYSTORE=/path/your.jks LX_RELEASE_STORE_PASSWORD=*** \
+       LX_RELEASE_KEY_ALIAS=lxmusic LX_RELEASE_KEY_PASSWORD=***
+gradle :app-android:assembleRelease
+```
+
+桌面 UI 无人值守截图（调试钩子）：`JAVA_TOOL_OPTIONS="-Dlxmusic.screenshot=/tmp/ui.png" gradle :app:run`
+
+## 实现状态
+
+### 已实现并有验证
+
+- **沙箱**：每脚本独占 QuickJs（`limitedParallelism(1)`）；`lx` 只注入 request/on/send(+utils)，`__lxHost` 不外泄；inited 前拒绝请求；单脚本崩溃隔离；`info.type == null` 容忍；`lx.request` 失败以 err 回调。
+- **回退链**：模式 A/B 候选序列有断言；只请求音源声明过的档位；入队静态预判；`flac` 编码参数仅 lossless/hires。
+- **下载引擎**：Range 支持判定与单连接降级；动态重分段（窃取最大剩余段后半段）；403 单飞刷新（5 并发 → 1 次请求）；逐候选失败原因；3s 落库；按 `segmentStateJson` 断点续传。
+- **持久化**：SQLDelight 任务表，桌面落 SQLite 文件、Android 用系统 SQLite；重启后未完成任务回到队列并可续传。
+- **标签**：Jaudiotagger 写文本 + 自研注入封面（两端同一路径，不依赖 `javax.imageio`）；独立解析器回读核验，缺 `ALBUMARTIST` 判失败，失败保留文件并给出具体项。
+- **网易云**：Cookie 校验、歌单/详情/歌词合并 LRC、封面下载转 JPEG。
+- **UI**：四页面 + 断点驱动导航（Compact 底部栏 / 否则 NavigationRail，Expanded 歌单双栏）、七态任务卡、降级徽标。
+- **平台**：Windows 打包 exe + MSI 实机启动；Android release APK 签名安装启动（PCT-AL10 / API 29）。
+
+### 已知限制
+
+1. **封面尺寸**：按设置写入声明尺寸，不从 JPEG 内解析真实宽高（图源已按尺寸缩放）。
+2. **Android 落盘**：先写缓存 → 写标签 → 核验 → 拷入 `MediaStore.Downloads` 并解除 `IS_PENDING`（非 FD 直写）。
+3. **未实现**：WorkManager 后台任务与通知聚合、桌面托盘通知、二维码登录、关于页合规文案、ffprobe 双基线、CI 四类样本。
+4. **构建期绕过**：`com.android.kotlin.multiplatform.library` 无法表达 compileSdk 次版本，`:app` 跳过 AAR 元数据校验（最终 APK 由 `:app-android` 以 37.1 编译）；MSI 构建跳过 WiX ICE 校验。
+
+## 免责声明
+
+本项目仅供学习与个人备份用途。作者不提供、不托管、不分发音源脚本与任何音频内容，不对第三方脚本的行为负责。请勿用于商业用途或二次分发受版权保护的内容。

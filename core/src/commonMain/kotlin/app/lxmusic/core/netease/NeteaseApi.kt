@@ -1,0 +1,200 @@
+package app.lxmusic.core.netease
+
+import app.lxmusic.core.model.CoreJson
+import app.lxmusic.core.model.MusicInfo
+import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.Parameters
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+class NeteaseException(message: String, val code: Int? = null) : Exception(message)
+
+data class NeteaseAccount(val userId: Long, val nickname: String, val avatarUrl: String?)
+
+data class PlaylistSummary(
+    val id: Long,
+    val name: String,
+    val trackCount: Int,
+    val coverUrl: String?,
+    val creatorNickname: String?,
+)
+
+data class NeteaseTrack(
+    val id: Long,
+    val name: String,
+    val artists: List<String>,
+    val album: String,
+    val albumId: Long?,
+    val coverUrl: String?,
+    val durationMs: Long?,
+) {
+    /** 转成洛雪脚本可消费的 musicInfo（含网易云 ID，source = wy）。 */
+    fun toMusicInfo(): MusicInfo = MusicInfo(
+        buildJsonObject {
+            put("name", name)
+            put("singer", artists.joinToString("/"))
+            put("albumName", album)
+            put("albumId", albumId?.toString() ?: "")
+            put("songmid", id.toString())
+            put("source", "wy")
+            put("interval", ((durationMs ?: 0L) / 1000).toString())
+            coverUrl?.let { put("img", it) }
+        },
+    )
+}
+
+/**
+ * 网易云 API：仅元数据、歌词、封面、歌单、账号（大纲 2.3.1）。
+ * 任何情况下都不提供取音频 URL 的能力（A3）。
+ */
+class NeteaseApi(
+    private val client: HttpClient,
+    private val weapi: Weapi,
+    private val baseUrl: String = "https://music.163.com",
+) {
+    private var cookie: String? = null
+    private var csrf: String = ""
+
+    val isLoggedIn: Boolean get() = cookie != null
+
+    /** Cookie 导入：格式校验 + csrf 提取（D1）。 */
+    fun setCookie(raw: String) {
+        val normalized = raw.trim().removePrefix("Cookie:").trim()
+        val pairs = normalized.split(';')
+            .mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx <= 0) null else part.substring(0, idx).trim() to part.substring(idx + 1).trim()
+            }
+            .toMap()
+        val musicU = pairs["MUSIC_U"]
+            ?: throw NeteaseException("Cookie 缺少 MUSIC_U，请从 music.163.com 复制完整 Cookie")
+        if (musicU.length < 20) throw NeteaseException("MUSIC_U 长度异常，可能不是有效登录态")
+        csrf = pairs["__csrf"] ?: ""
+        cookie = if (csrf.isEmpty()) "MUSIC_U=$musicU" else "MUSIC_U=$musicU; __csrf=$csrf"
+    }
+
+    /** 只用于日志/诊断，永不输出 cookie 明文（J3）。 */
+    fun describeSession(): String = if (cookie == null) "未登录" else "已登录(csrf=${if (csrf.isEmpty()) "无" else "有"})"
+
+    suspend fun account(): NeteaseAccount? {
+        val body = post("/weapi/w/nuser/account/get", buildJsonObject {})
+        val profile = body.obj("profile") ?: return null
+        return NeteaseAccount(
+            userId = profile.longValue("userId") ?: 0L,
+            nickname = profile.str("nickname").orEmpty(),
+            avatarUrl = profile.str("avatarUrl"),
+        )
+    }
+
+    suspend fun playlists(uid: Long): List<PlaylistSummary> {
+        val body = post(
+            "/weapi/user/playlist",
+            buildJsonObject {
+                put("uid", uid.toString())
+                put("limit", "1000")
+                put("offset", "0")
+                put("includeVideo", "true")
+                put("csrf_token", csrf)
+            },
+        )
+        val arr = body["playlist"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { it as? JsonObject }.mapNotNull { obj ->
+            val id = obj.longValue("id") ?: return@mapNotNull null
+            PlaylistSummary(
+                id = id,
+                name = obj.str("name").orEmpty(),
+                trackCount = obj.longValue("trackCount")?.toInt() ?: 0,
+                coverUrl = obj.str("coverImgUrl"),
+                creatorNickname = (obj["creator"] as? JsonObject)?.str("nickname"),
+            )
+        }
+    }
+
+    suspend fun playlistDetail(id: Long): List<NeteaseTrack> {
+        val body = post(
+            "/weapi/v6/playlist/detail",
+            buildJsonObject {
+                put("id", id.toString())
+                put("n", "1000")
+                put("s", "8")
+                put("csrf_token", csrf)
+            },
+        )
+        val playlist = body.obj("playlist") ?: return emptyList()
+        val tracks = playlist["tracks"] as? JsonArray ?: return emptyList()
+        return tracks.mapNotNull { parseTrack(it as? JsonObject) }
+    }
+
+    /** 原文 + 翻译合并的 LRC（D5）。 */
+    suspend fun lyric(songId: Long): String? {
+        val body = post(
+            "/weapi/song/lyric",
+            buildJsonObject {
+                put("id", songId.toString())
+                put("lv", "-1")
+                put("kv", "-1")
+                put("tv", "-1")
+                put("csrf_token", csrf)
+            },
+        )
+        val original = (body["lrc"] as? JsonObject)?.str("lyric")
+        val translated = (body["tlyric"] as? JsonObject)?.str("lyric")
+        return LrcMerger.merge(original, translated)
+    }
+
+    suspend fun cover(url: String, size: Int = 600): ByteArray? = runCatching {
+        client.get(url.substringBefore('?') + "?param=${size}y$size").bodyAsBytes()
+    }.getOrNull()
+
+    private fun parseTrack(obj: JsonObject?): NeteaseTrack? {
+        obj ?: return null
+        val id = obj.longValue("id") ?: return null
+        val artists = (obj["ar"] as? JsonArray ?: obj["artists"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.str("name") }
+            .orEmpty()
+        val albumObj = obj["al"] as? JsonObject ?: obj["album"] as? JsonObject
+        return NeteaseTrack(
+            id = id,
+            name = obj.str("name").orEmpty(),
+            artists = artists,
+            album = albumObj?.str("name").orEmpty(),
+            albumId = albumObj?.longValue("id"),
+            coverUrl = albumObj?.str("picUrl"),
+            durationMs = obj.longValue("dt") ?: obj.longValue("duration"),
+        )
+    }
+
+    private suspend fun post(path: String, payload: JsonObject): JsonObject {
+        val enc = weapi.encrypt(payload)
+        val text = client.submitForm(
+            url = baseUrl + path,
+            formParameters = Parameters.build {
+                append("params", enc.getValue("params"))
+                append("encSecKey", enc.getValue("encSecKey"))
+            },
+        ) {
+            header("Referer", "https://music.163.com")
+            header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+            )
+            cookie?.let { header("Cookie", it) }
+        }.bodyAsText()
+
+        val json = runCatching { CoreJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw NeteaseException("响应不是 JSON")
+        val code = json.longValue("code")?.toInt() ?: 200
+        if (code != 200) throw NeteaseException("接口返回 code=$code", code)
+        return json
+    }
+
+    private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+}

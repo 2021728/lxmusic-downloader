@@ -1,0 +1,35 @@
+# Gradle / Kotlin
+.gradle/
+build/
+*/build/
+**/build/
+local.properties
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 打包产物
+dist/
+*.msi
+*.exe
+*.apk
+
+# 签名与密钥（绝不入库）
+*.jks
+*.keystore
+keystore.txt
+*.properties.secret
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 运行期数据
+*.db
+*.db-shm
+*.db-wal
+cover.tmp
+*.cover.tmp
