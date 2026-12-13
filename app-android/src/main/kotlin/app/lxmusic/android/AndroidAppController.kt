@@ -21,6 +21,9 @@ import app.lxmusic.core.model.MusicInfo
 import app.lxmusic.core.model.Quality
 import app.lxmusic.core.net.AudioUrlValidator
 import app.lxmusic.core.netease.NeteaseApi
+import app.lxmusic.core.netease.PlaylistUrl
+import app.lxmusic.core.netease.QrPollResult
+import app.lxmusic.core.netease.encodeQr
 import app.lxmusic.core.netease.NeteaseException
 import app.lxmusic.core.netease.NeteaseTrack
 import app.lxmusic.core.netease.Weapi
@@ -40,6 +43,7 @@ import app.lxmusic.core.source.parseResponseQuality
 import app.lxmusic.ui.AppActions
 import app.lxmusic.ui.AppUiState
 import app.lxmusic.ui.Screen
+import app.lxmusic.ui.QrDialogUi
 import app.lxmusic.ui.SettingsUi
 import app.lxmusic.ui.SourceUi
 import app.lxmusic.ui.TaskUi
@@ -50,6 +54,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -255,6 +261,74 @@ class AndroidAppController(private val context: Context) : AppActions {
                 message(e.message ?: "登录失败")
             }
         }
+    }
+
+    private var qrJob: kotlinx.coroutines.Job? = null
+
+    /** 扫码登录：本地渲染二维码，2s 轮询扫码状态（D3）。 */
+    override fun openQrLogin() {
+        qrJob?.cancel()
+        qrJob = scope.launch {
+            try {
+                val session = netease.qrCreate()
+                _state.update {
+                    it.copy(qr = QrDialogUi(encodeQr(session.content, 45), "请用网易云 App 扫码"))
+                }
+                while (isActive) {
+                    delay(2_000)
+                    when (val result = netease.qrPoll(session.key)) {
+                        QrPollResult.Waiting -> setQrStatus("等待扫码…")
+                        QrPollResult.Scanned -> setQrStatus("已扫码，请在手机上确认")
+                        QrPollResult.Authorized -> {
+                            closeQrLogin()
+                            val account = runCatching { netease.account() }.getOrNull()
+                            _state.update {
+                                it.copy(neteaseLoggedIn = true, neteaseAccount = account?.nickname ?: "已登录")
+                            }
+                            refreshPlaylists()
+                            message("扫码登录成功")
+                            break
+                        }
+
+                        QrPollResult.Expired -> {
+                            setQrStatus("二维码已过期，请刷新", expired = true)
+                            break
+                        }
+
+                        is QrPollResult.Failed -> {
+                            setQrStatus("登录失败：${result.message ?: result.code}")
+                            break
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                setQrStatus("获取二维码失败：${t.message}")
+            }
+        }
+    }
+
+    override fun refreshQr() {
+        closeQrLogin()
+        openQrLogin()
+    }
+
+    override fun closeQrLogin() {
+        qrJob?.cancel()
+        qrJob = null
+        _state.update { it.copy(qr = null) }
+    }
+
+    override fun openPlaylistByUrl(url: String) {
+        val id = PlaylistUrl.parse(url)
+        if (id == null) {
+            message("没识别到歌单 ID，请粘贴 music.163.com 的歌单链接或纯数字 ID")
+            return
+        }
+        openPlaylist(id)
+    }
+
+    private fun setQrStatus(status: String, expired: Boolean = false) = _state.update {
+        it.copy(qr = it.qr?.copy(status = status, expired = expired) ?: QrDialogUi(null, status, expired))
     }
 
     override fun refreshPlaylists() {

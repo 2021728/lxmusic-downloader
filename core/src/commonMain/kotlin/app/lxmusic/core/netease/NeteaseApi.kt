@@ -19,6 +19,17 @@ class NeteaseException(message: String, val code: Int? = null) : Exception(messa
 
 data class NeteaseAccount(val userId: Long, val nickname: String, val avatarUrl: String?)
 
+/** 二维码登录会话：`content` 交给 [encodeQr] 渲染成二维码。 */
+data class QrLogin(val key: String, val content: String)
+
+sealed interface QrPollResult {
+    data object Waiting : QrPollResult
+    data object Scanned : QrPollResult
+    data object Authorized : QrPollResult
+    data object Expired : QrPollResult
+    data class Failed(val code: Int, val message: String?) : QrPollResult
+}
+
 data class PlaylistSummary(
     val id: Long,
     val name: String,
@@ -154,6 +165,65 @@ class NeteaseApi(
         client.get(url.substringBefore('?') + "?param=${size}y$size").bodyAsBytes()
     }.getOrNull()
 
+    // ---------------- 二维码登录（D3） ----------------
+
+    /** 申请二维码：返回 unikey 与供扫码的内容（本地生成二维码，不上传图片）。 */
+    suspend fun qrCreate(): QrLogin {
+        val raw = postRaw(
+            "/weapi/login/qrcode/unikey",
+            buildJsonObject {
+                put("type", 1)
+                put("csrf_token", csrf)
+            },
+        )
+        val key = raw.json.str("unikey") ?: throw NeteaseException("未获取到二维码 key")
+        return QrLogin(key = key, content = "$baseUrl/login?codekey=$key")
+    }
+
+    /**
+     * 轮询扫码状态：800 过期 / 801 待扫码 / 802 已扫码待确认 / 803 授权成功。
+     * 803 时从响应头收集 MUSIC_U 与 __csrf 并落为本会话 Cookie。
+     */
+    suspend fun qrPoll(key: String): QrPollResult {
+        val raw = postRaw(
+            "/weapi/login/qrcode/client/login",
+            buildJsonObject {
+                put("key", key)
+                put("type", 1)
+                put("csrf_token", csrf)
+            },
+            failOnErrorCode = false,
+        )
+        return when (val code = raw.json.longValue("code")?.toInt() ?: -1) {
+            800 -> QrPollResult.Expired
+            801 -> QrPollResult.Waiting
+            802 -> QrPollResult.Scanned
+            803 -> {
+                val merged = mergeLoginCookie(raw.setCookies)
+                if (merged == null) {
+                    QrPollResult.Failed(code, "登录成功但响应里没有 MUSIC_U")
+                } else {
+                    cookie = merged
+                    csrf = merged.substringAfter("__csrf=", "").substringBefore(';').trim()
+                    QrPollResult.Authorized
+                }
+            }
+
+            else -> QrPollResult.Failed(code, raw.json.str("message"))
+        }
+    }
+
+    private fun mergeLoginCookie(setCookies: List<String>): String? {
+        val pairs = setCookies.mapNotNull { raw ->
+            val head = raw.substringBefore(';').trim()
+            val idx = head.indexOf('=')
+            if (idx <= 0) null else head.substring(0, idx).trim() to head.substring(idx + 1).trim()
+        }.toMap()
+        val musicU = pairs["MUSIC_U"] ?: return null
+        val csrf = pairs["__csrf"].orEmpty()
+        return if (csrf.isEmpty()) "MUSIC_U=$musicU" else "MUSIC_U=$musicU; __csrf=$csrf"
+    }
+
     private fun parseTrack(obj: JsonObject?): NeteaseTrack? {
         obj ?: return null
         val id = obj.longValue("id") ?: return null
@@ -172,9 +242,18 @@ class NeteaseApi(
         )
     }
 
-    private suspend fun post(path: String, payload: JsonObject): JsonObject {
+    private suspend fun post(path: String, payload: JsonObject): JsonObject =
+        postRaw(path, payload).json
+
+    private class RawResponse(val json: JsonObject, val setCookies: List<String>)
+
+    private suspend fun postRaw(
+        path: String,
+        payload: JsonObject,
+        failOnErrorCode: Boolean = true,
+    ): RawResponse {
         val enc = weapi.encrypt(payload)
-        val text = client.submitForm(
+        val response = client.submitForm(
             url = baseUrl + path,
             formParameters = Parameters.build {
                 append("params", enc.getValue("params"))
@@ -182,18 +261,22 @@ class NeteaseApi(
             },
         ) {
             header("Referer", "https://music.163.com")
+            header("Origin", "https://music.163.com")
             header(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
             )
             cookie?.let { header("Cookie", it) }
-        }.bodyAsText()
+        }
+        val text = response.bodyAsText()
+        val setCookies = response.headers.getAll("Set-Cookie").orEmpty()
 
         val json = runCatching { CoreJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
-            ?: throw NeteaseException("响应不是 JSON")
+            ?: throw NeteaseException("响应不是 JSON（HTTP ${response.status.value}，长度 ${text.length}）: ${text.take(120)}")
         val code = json.longValue("code")?.toInt() ?: 200
-        if (code != 200) throw NeteaseException("接口返回 code=$code", code)
-        return json
+        // 二维码轮询用 800/801/802 表达状态，不能按错误处理
+        if (failOnErrorCode && code != 200) throw NeteaseException("接口返回 code=$code", code)
+        return RawResponse(json, setCookies)
     }
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject

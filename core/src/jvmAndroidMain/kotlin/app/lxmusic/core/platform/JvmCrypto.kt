@@ -86,7 +86,11 @@ class JvmCrypto : LxUtils, NeteaseCrypto {
         val exponent = BigInteger(exponentHex, 16)
         val modulus = BigInteger(modulusHex, 16)
         val encrypted = message.modPow(exponent, modulus)
-        return encrypted.toString(16).padStart(modulusHex.length, '0')
+        // 网易云只接受 128 字节（256 个十六进制字符）的 encSecKey；
+        // 模数常量带前导 "00"（258 字符），按它补零会多出两位导致服务端拒绝。
+        val hex = encrypted.toString(16)
+        require(hex.length <= WEB_API_KEY_HEX_LENGTH) { "RSA 输出超长: ${hex.length}" }
+        return hex.padStart(WEB_API_KEY_HEX_LENGTH, '0')
     }
 
     override fun zlibInflate(base64: ByteArray): ByteArray {
@@ -119,6 +123,11 @@ class JvmCrypto : LxUtils, NeteaseCrypto {
 
     override fun base64Decode(text: String): ByteArray = Base64.getDecoder().decode(text)
     override fun base64Encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    private companion object {
+        /** 1024 位模数对应的十六进制长度 */
+        const val WEB_API_KEY_HEX_LENGTH = 256
+    }
 
     private fun ByteArray.padKey(): ByteArray {
         val bytes = this

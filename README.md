@@ -1,5 +1,7 @@
 # LX Music Downloader · 洛雪音源音乐下载器
 
+<img src="docs/icon.png" width="88" align="right" alt="icon" />
+
 Android(minSdk 29) + Windows 的 Material 3 音乐下载器：**宿主加载用户导入的洛雪自定义音源脚本获取音频 URL**，用网易云 API 获取元数据/歌词/封面/歌单，提供带音质回退链的分段下载、正确的 MP3/FLAC 标签写入与**独立核验**。
 
 Kotlin Multiplatform + Compose Multiplatform。
@@ -15,9 +17,9 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `LXMusicDownloader-1.0.2.msi` | 安装包，含内置 JRE，无需装 Java |
-| Windows | `lxmusic-windows-portable-1.0.2.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
-| Android | `lxmusic-android-1.0.2.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+| Windows | `LXMusicDownloader-1.0.3.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.3.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.3.apk` | 已签名 release 包，minSdk 29（Android 10+） |
 
 首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
 
@@ -45,7 +47,7 @@ Kotlin Multiplatform + Compose Multiplatform。
 环境：JDK 21、Android SDK（compileSdk 37.1，minSdk 29）、Gradle 9.6。
 
 ```bash
-# 单元测试（49 个用例，含真实 QuickJS 沙箱、社区脚本加载、封面帧注入、任务表持久化）
+# 单元测试（55 个用例，含真实 QuickJS 沙箱、社区脚本加载、封面帧注入、任务表持久化）
 gradle :core:jvmTest
 
 # Windows 直接跑
@@ -76,7 +78,7 @@ gradle :app-android:assembleRelease
 - **下载引擎**：Range 支持判定与单连接降级；动态重分段（窃取最大剩余段后半段）；403 单飞刷新（5 并发 → 1 次请求）；逐候选失败原因；3s 落库；按 `segmentStateJson` 断点续传。
 - **持久化**：SQLDelight 任务表，桌面落 SQLite 文件、Android 用系统 SQLite；重启后未完成任务回到队列并可续传。
 - **标签**：Jaudiotagger 写文本 + 自研注入封面（两端同一路径，不依赖 `javax.imageio`）；独立解析器回读核验，缺 `ALBUMARTIST` 判失败，失败保留文件并给出具体项。
-- **网易云**：Cookie 校验、歌单/详情/歌词合并 LRC、封面下载转 JPEG。
+- **网易云**：Cookie 导入 + **扫码登录**（本地渲染二维码、2s 轮询 800/801/802/803）、歌单/详情/歌词合并 LRC、封面下载转 JPEG、**粘贴歌单链接直接解析**（`#/playlist?id=`、`/playlist/xxx`、纯 ID）。
 - **UI**：四页面 + 断点驱动导航（Compact 底部栏 / 否则 NavigationRail，Expanded 歌单双栏）、七态任务卡、降级徽标。
 - **平台**：Windows 打包 exe + MSI 实机启动；Android release APK 签名安装启动（PCT-AL10 / API 29）。
 
@@ -97,6 +99,14 @@ gradle :app-android:assembleRelease
 4. **改用 MSI**：安装版不经过 zip 的锁定标记，通常最省事。
 
 ## 更新记录
+
+### v1.0.3
+
+- **新增**：网易云**扫码登录**——本地生成二维码（zxing 出矩阵，Compose Canvas 绘制，不把二维码上传给任何服务），2 秒轮询扫码状态，授权后自动写入会话 Cookie 并拉歌单
+- **新增**：**粘贴歌单链接直接解析**——支持 `music.163.com/#/playlist?id=`、`/playlist/xxx`、`y.music.163.com/m/playlist?id=`、纯数字 ID；非歌单链接（如 `song?id=`）会明确拒绝
+- **新增**：应用图标（Android mipmap 五档 + Windows ICO 六档），窗口与安装包均带图标
+- **修复（严重）**：WEAPI 的 `encSecKey` 被补到 258 位（模数常量带前导 `00`），而网易云只接受 256 位十六进制 → 所有 weapi 接口返回 **HTTP 200 空响应**。修正后扫码登录、账号、歌单接口全部可用（联网实测拿到 unikey 并轮询到 `Waiting`）
+- **改进**：weapi 错误信息带上 HTTP 状态码、响应长度与正文片段，便于定位
 
 ### v1.0.2
 

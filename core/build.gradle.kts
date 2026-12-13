@@ -34,6 +34,7 @@ kotlin {
         }
         jvmAndroidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.zxing.core)
         }
         getByName("jvmMain").dependencies {
             implementation(libs.jaudiotagger)

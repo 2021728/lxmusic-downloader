@@ -66,6 +66,12 @@ data class SettingsUi(
     val coverSize: Int = 600,
 )
 
+data class QrDialogUi(
+    val matrix: app.lxmusic.core.netease.QrMatrix?,
+    val status: String,
+    val expired: Boolean = false,
+)
+
 data class AppUiState(
     val screen: Screen = Screen.QUEUE,
     val tasks: List<TaskUi> = emptyList(),
@@ -79,6 +85,7 @@ data class AppUiState(
     val busy: Boolean = false,
     val message: String? = null,
     val compact: Boolean = false,
+    val qr: QrDialogUi? = null,
 )
 
 interface AppActions {
@@ -97,6 +104,10 @@ interface AppActions {
     fun chooseDownloadDir()
 
     fun loginCookie(cookie: String)
+    fun openQrLogin()
+    fun refreshQr()
+    fun closeQrLogin()
+    fun openPlaylistByUrl(url: String)
     fun refreshPlaylists()
     fun openPlaylist(id: Long)
     fun enqueueSelectedPlaylist()
