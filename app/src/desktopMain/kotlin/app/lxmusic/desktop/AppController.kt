@@ -89,6 +89,7 @@ class AppController : AppActions {
             client = client,
             utils = crypto,
             scope = scope,
+            cookieProvider = { _state.value.settings.neteaseCookie },
         )
     }
     private val resolver = SourceResolver(registry)
@@ -308,6 +309,7 @@ class AppController : AppActions {
                     )
                 }
                 settingsStore.save(_state.value.settings)
+                scope.launch { runCatching { registry.restore() } }
                 refreshPlaylists()
             } catch (e: NeteaseException) {
                 _state.update { it.copy(neteaseLoggedIn = false, neteaseAccount = null) }
@@ -346,6 +348,7 @@ class AppController : AppActions {
                                 )
                             }
                             settingsStore.save(_state.value.settings)
+                            scope.launch { runCatching { registry.restore() } }
                             refreshPlaylists()
                             message("扫码登录成功")
                             break

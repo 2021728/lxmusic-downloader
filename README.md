@@ -17,9 +17,9 @@ Kotlin Multiplatform + Compose Multiplatform。
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| Windows | `LXMusicDownloader-1.0.4.msi` | 安装包，含内置 JRE，无需装 Java |
-| Windows | `lxmusic-windows-portable-1.0.4.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
-| Android | `lxmusic-android-1.0.4.apk` | 已签名 release 包，minSdk 29（Android 10+） |
+| Windows | `LXMusicDownloader-1.0.5.msi` | 安装包，含内置 JRE，无需装 Java |
+| Windows | `lxmusic-windows-portable-1.0.5.zip` | 解压双击 `LXMusicDownloader.exe` 即可 |
+| Android | `lxmusic-android-1.0.5.apk` | 已签名 release 包，minSdk 29（Android 10+） |
 
 首次启动音源列表为空，请到「音源管理 → 导入音源脚本」选择 `.js` 文件。
 
@@ -99,6 +99,14 @@ gradle :app-android:assembleRelease
 4. **改用 MSI**：安装版不经过 zip 的锁定标记，通常最省事。
 
 ## 更新记录
+
+### v1.0.5
+
+- **修复**：音源脚本读不到登录态。`lx.currentScriptInfo.rawScript` 之前是空串，且没把登录 Cookie 交给脚本；现在 rawScript 传真实脚本，并把 `MUSIC_U; __csrf` 注入头部 `@wy_cookie`（脚本已自配 Cookie 则保留），登录成功后自动重载脚本
+- **修复**：聚合脚本取址超时从 30s 提到 60s（否则报「脚本未返回结果」）
+- **修复**：手机竖屏网易云页不渲染歌曲区，粘贴歌单链接后看不到结果；改为上下排布
+- **修复**：统一 HTTP 客户端补浏览器 UA（部分音频 CDN 对默认 UA 回 403）
+- **验证**：69 个单测全绿；引擎端到端（本地 HTTP + 真实 MP3）标签写入与独立核验 `ok=true`；真机 URL 解析列出歌曲
 
 ### v1.0.4
 

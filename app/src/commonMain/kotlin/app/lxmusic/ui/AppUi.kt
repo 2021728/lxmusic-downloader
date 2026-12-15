@@ -327,8 +327,10 @@ private fun NeteasePage(state: AppUiState, actions: AppActions, expanded: Boolea
         }
         Spacer(Modifier.height(12.dp))
 
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(if (expanded) 0.45f else 1f)) {
+        // 歌单与歌曲两侧内容：宽屏并排，手机竖排（之前手机端不渲染歌曲区，
+        // 导致「解析歌单链接」看起来毫无反应）
+        val playlistPane: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier) {
                 Text("我的歌单", style = MaterialTheme.typography.titleSmall)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(state.playlists, key = { it.id }) { playlist ->
@@ -350,26 +352,46 @@ private fun NeteasePage(state: AppUiState, actions: AppActions, expanded: Boolea
                     }
                 }
             }
-            if (expanded) {
-                Column(Modifier.weight(0.55f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.selectedPlaylist ?: "歌曲", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        Button(onClick = { actions.enqueueSelectedPlaylist() }, enabled = state.tracks.isNotEmpty()) {
-                            Text("全部入队")
-                        }
+        }
+
+        val trackPane: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.selectedPlaylist ?: "歌曲", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Button(onClick = { actions.enqueueSelectedPlaylist() }, enabled = state.tracks.isNotEmpty()) {
+                        Text("全部入队")
                     }
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(state.tracks, key = { it.id }) { track ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(track.name, style = MaterialTheme.typography.bodyMedium)
-                                    Text(track.artists.joinToString("/"), style = MaterialTheme.typography.labelSmall)
-                                }
-                                TextButton(onClick = { actions.enqueueTrack(track) }) { Text("下载") }
+                }
+                if (state.tracks.isEmpty()) {
+                    Text(
+                        "点左侧歌单，或把歌单链接/歌单 ID 贴在上面点「解析并打开」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(state.tracks, key = { it.id }) { track ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(track.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(track.artists.joinToString("/"), style = MaterialTheme.typography.labelSmall)
                             }
+                            TextButton(onClick = { actions.enqueueTrack(track) }) { Text("下载") }
                         }
                     }
                 }
+            }
+        }
+
+        if (expanded) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                playlistPane(Modifier.weight(0.45f))
+                trackPane(Modifier.weight(0.55f))
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                playlistPane(Modifier.weight(0.4f))
+                trackPane(Modifier.weight(0.6f))
             }
         }
     }

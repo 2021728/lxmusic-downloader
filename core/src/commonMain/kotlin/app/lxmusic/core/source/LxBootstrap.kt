@@ -9,9 +9,14 @@ package app.lxmusic.core.source
  */
 internal object LxBootstrap {
 
-    fun script(env: LxEnv, name: String): String = TEMPLATE
+    /**
+     * @param rawScript 交给脚本的 `lx.currentScriptInfo.rawScript`。
+     *   社区脚本会从这里解析头部注解（如 `@wy_cookie`），传空串会导致 Cookie 配置永远读不到。
+     */
+    fun script(env: LxEnv, name: String, rawScript: String = ""): String = TEMPLATE
         .replace("__LX_ENV__", env.value)
         .replace("__LX_NAME__", name.replace("'", " "))
+        .replace("__LX_RAWSCRIPT__", rawScript)
 
     private val TEMPLATE: String = """
 (function () {
@@ -291,7 +296,7 @@ internal object LxBootstrap {
     env: '__LX_ENV__',
     version: '2.0.0',
     currentScriptInfo: {
-      name: '__LX_NAME__', description: '', version: '', author: '', homepage: '', rawScript: ''
+      name: '__LX_NAME__', description: '', version: '', author: '', homepage: '', rawScript: __LX_RAWSCRIPT__
     },
     request: function (url, options, callback) {
       if (typeof options === 'function') { callback = options; options = {}; }

@@ -53,8 +53,11 @@ class SourceHost(
     private val scope: CoroutineScope,
     private val requestTimeoutMillis: Long = 12_000L,
     private val initTimeoutMillis: Long = 15_000L,
-    private val callTimeoutMillis: Long = 30_000L,
+    // 聚合类脚本会串行试很多后端，30s 会提前打断导致「脚本未返回结果」
+    private val callTimeoutMillis: Long = 60_000L,
     private val logger: (String) -> Unit = {},
+    /** 登录态 Cookie（如 `MUSIC_U=...; __csrf=...`），用于注入脚本头部的 `@wy_cookie` 注解。 */
+    private val cookieProvider: () -> String? = { null },
 ) : AutoCloseable, DeclaredSource {
 
     private val jsDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -82,15 +85,19 @@ class SourceHost(
         instance.evaluationTimeoutMillis = initTimeoutMillis
         qjs = instance
 
+        // 脚本头注解（@wy_cookie 等）只能从 currentScriptInfo.rawScript 读到，
+        // 这里把登录态 Cookie 注入头部注释，再作为 rawScript 交给脚本。
+        val effectiveScript = injectHeaderCookie(scriptUtf8, cookieProvider())
+
         try {
             installBindings(instance)
-            instance.evaluate<Any?>(LxBootstrap.script(env, displayName))
+            instance.evaluate<Any?>(LxBootstrap.script(env, displayName, jsStringLiteral(effectiveScript)))
         } catch (t: Throwable) {
             return fail("宿主运行时注入失败: ${t.describe()}")
         }
 
         try {
-            instance.evaluate<Any?>(scriptUtf8, "source.js")
+            instance.evaluate<Any?>(effectiveScript, "source.js")
         } catch (t: Throwable) {
             // 脚本自身语法/运行期错误只影响本音源（B3）
             return fail("脚本执行异常: ${t.describe()}")
@@ -400,7 +407,44 @@ private fun encodeForm(value: String): String = buildString {
 
 private val HEX = "0123456789ABCDEF".toCharArray()
 
-/** 生成安全的 JS 字符串字面量（含 U+2028/2029 与所有控制字符）。 */
+/**
+ * 把登录态 Cookie 注入脚本头部注释的 `@wy_cookie` 注解。
+ *
+ * 社区聚合脚本的头部解析只认顶部 banner 注释里的 `@wy_cookie xxx`，并通过
+ * `lx.currentScriptInfo.rawScript` 读取；应用内登录后把 `MUSIC_U; __csrf`
+ * 注进去，脚本里的网易云官方后端才能拿到有声/会员曲目地址。
+ *
+ * - 脚本已显式写了非空 `@wy_cookie` 时保持原样（尊重用户自己的配置）
+ * - 没有 banner 头部时补一个，并保证 banner 位于字符串开头（脚本头部正则锚定行首）
+ */
+internal fun injectHeaderCookie(script: String, cookie: String?): String {
+    val value = cookie?.trim().orEmpty()
+    if (value.isEmpty()) return script
+
+    val annot = Regex("""@wy_cookie[ \t]+([^\n]*)""")
+    val existing = annot.find(script)?.groupValues?.get(1)?.trim()
+    if (existing != null) {
+        if (existing.isNotEmpty() && existing != "null") return script
+        // 占位空值（脚本模板常见）：就地替换，不能追加第二行（脚本只认第一条）
+        return annot.replaceFirst(script, "@wy_cookie " + Regex.escapeReplacement(value))
+    }
+
+    var body = script
+    val start = body.indexOf("/*!")
+    if (start > 0 && body.substring(0, start).isBlank()) body = body.substring(start)
+    val at = body.indexOf("/*!")
+
+    if (at == 0) {
+        val end = body.indexOf("*/", 3)
+        if (end > 0) {
+            val head = body.substring(0, end)
+            val tail = body.substring(end)
+            return "$head\n * @wy_cookie $value\n$tail"
+        }
+    }
+    return "/*!\n * @wy_cookie $value\n */\n$body"
+}
+
 internal fun jsStringLiteral(value: String): String = buildString(value.length + 2) {
     append('"')
     for (ch in value) {
